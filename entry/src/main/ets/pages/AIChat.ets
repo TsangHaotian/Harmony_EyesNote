@@ -5,22 +5,57 @@ import { Message, NoteItem } from '../utils/Types';
 import { callDeepSeek } from '../utils/AIService';
 import promptAction from '@ohos.promptAction';
 
+@Observed
+class ChatMessage implements Message {
+  role: string
+  content: string
+
+  constructor(role: string, content: string) {
+    this.role = role;
+    this.content = content;
+  }
+}
+
+@Component
+struct ReplyText {
+  @ObjectLink message: ChatMessage
+  textColor: string = ''
+
+  build() {
+    Text(this.message.content)
+      .fontSize(15).fontColor(this.textColor).lineHeight(22)
+      .backgroundColor('rgba(255, 255, 255, 0.08)')
+      .padding({ top: 14, bottom: 14, left: 18, right: 18 })
+      .borderRadius({ topLeft: 6, topRight: 20, bottomLeft: 20, bottomRight: 20 })
+      .constraintSize({ maxWidth: '75%' })
+      .border({ width: 0.5, color: 'rgba(255, 255, 255, 0.12)' })
+      .shadow({ radius: 8, color: 'rgba(0, 0, 0, 0.15)', offsetX: 0, offsetY: 4 })
+  }
+}
+
 @Component
 export struct AIChat {
   getThemeColor: (key: string) => string = () => ''
 
-  @State aiMessages: Message[] = []
+  @State aiMessages: ChatMessage[] = []
+  private conversationId: number = 0
   @State aiInput: string = ''
   @State isAIChatting: boolean = false
   @State showChatHistory: boolean = false
   @State chatHistoryList: Message[][] = []
   @State sidebarOffset: number = 1
 
+  // 同一对话只追加消息，切换对话时更新行键，避免复用旧消息。
+  private replaceMessages(messages: Message[]): void {
+    this.conversationId++;
+    this.aiMessages = messages.map((message: Message): ChatMessage => new ChatMessage(message.role, message.content));
+  }
+
   async aboutToAppear() {
     try {
       const savedAIChatHistory = await storage.getAIChatHistory();
       if (savedAIChatHistory && savedAIChatHistory.length > 0) {
-        this.aiMessages = savedAIChatHistory;
+        this.replaceMessages(savedAIChatHistory);
       }
     } catch (error) {
       console.error(`加载AI对话历史失败: ${error}`);
@@ -48,8 +83,7 @@ export struct AIChat {
       return;
     }
 
-    const userMessage: Message = { role: 'user', content: this.aiInput };
-    this.aiMessages.push(userMessage);
+    this.aiMessages.push(new ChatMessage('user', this.aiInput));
     await storage.saveAIChatHistory(this.aiMessages);
     this.aiInput = '';
     this.isAIChatting = true;
@@ -82,7 +116,7 @@ export struct AIChat {
       ], 2000);
 
       // 先插入一条空消息占位，然后逐字追加
-      const aiResponse: Message = { role: 'assistant', content: '' };
+      const aiResponse: ChatMessage = new ChatMessage('assistant', '');
       this.aiMessages.push(aiResponse);
       // 保存含占位消息的列表（防止切页面丢消息）
       await storage.saveAIChatHistory(this.aiMessages);
@@ -97,7 +131,6 @@ export struct AIChat {
           const endIndex = Math.min(typingIndex + chunkSize, fullText.length);
           aiResponse.content += fullText.substring(typingIndex, endIndex);
           typingIndex = endIndex;
-          this.aiMessages = [...this.aiMessages];
           setTimeout(typeNext, 25);
         } else {
           storage.saveAIChatHistory(this.aiMessages);
@@ -105,11 +138,7 @@ export struct AIChat {
       };
       setTimeout(typeNext, 50);
     } catch (error) {
-      const errorMessage: Message = {
-        role: 'assistant',
-        content: `AI 请求失败，请检查 API Key 是否有效或网络连接`
-      };
-      this.aiMessages.push(errorMessage);
+      this.aiMessages.push(new ChatMessage('assistant', 'AI 请求失败，请检查 API Key 是否有效或网络连接'));
       await storage.saveAIChatHistory(this.aiMessages);
       this.isAIChatting = false;
     }
@@ -147,7 +176,7 @@ export struct AIChat {
         if (this.aiMessages.length > 0) {
           await this.saveCurrentChatToHistory();
         }
-        this.aiMessages = [];
+        this.replaceMessages([]);
         await storage.saveAIChatHistory([]);
         promptAction.showToast({ message: '已开始新对话', duration: 1500 });
       }
@@ -185,7 +214,7 @@ export struct AIChat {
           await this.saveCurrentChatToHistory();
         }
       }
-      this.aiMessages = [...this.chatHistoryList[index]];
+      this.replaceMessages(this.chatHistoryList[index]);
       await storage.saveAIChatHistory(this.aiMessages);
       this.showChatHistory = false;
       promptAction.showToast({ message: '已加载历史对话', duration: 1500 });
@@ -275,7 +304,7 @@ export struct AIChat {
         // 聊天记录
         Scroll() {
           Column() {
-            ForEach(this.aiMessages, (message: Message, index: number) => {
+            ForEach(this.aiMessages, (message: ChatMessage) => {
               if (message.role === 'user') {
                 Row() {
                   Blank()
@@ -295,14 +324,7 @@ export struct AIChat {
                 Row() {
                   Image($r('app.media.ic_ai')).width(40).height(40).borderRadius(20).margin({ right: 12 })
                   Column({ space: 6 }) {
-                    Text(message.content)
-                      .fontSize(15).fontColor(this.getThemeColor('textColor')).lineHeight(22)
-                      .backgroundColor('rgba(255, 255, 255, 0.08)')
-                      .padding({ top: 14, bottom: 14, left: 18, right: 18 })
-                      .borderRadius({ topLeft: 6, topRight: 20, bottomLeft: 20, bottomRight: 20 })
-                      .constraintSize({ maxWidth: '75%' })
-                      .border({ width: 0.5, color: 'rgba(255, 255, 255, 0.12)' })
-                      .shadow({ radius: 8, color: 'rgba(0, 0, 0, 0.15)', offsetX: 0, offsetY: 4 })
+                    ReplyText({ message: message, textColor: this.getThemeColor('textColor') })
                     Row() {
                       Button('💾保存到笔记')
                         .fontSize(11).fontColor('#FFFFFF')
@@ -321,7 +343,7 @@ export struct AIChat {
                 .padding({ left: 20, right: 20, top: 10, bottom: 10 })
                 .alignItems(VerticalAlign.Top)
               }
-            })
+            }, (message: ChatMessage, index: number) => `${this.conversationId}_${index}`)
 
             if (this.isAIChatting) {
               Row() {
